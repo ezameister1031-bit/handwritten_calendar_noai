@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<style>
+  body { margin: 0; font-family: "Source Sans Pro", "Hiragino Sans", "Meiryo", sans-serif; font-size: 14px; color: #31333F; }
+  .box { border: 1px solid #d6d6d9; border-radius: 8px; padding: 10px 12px; background: #f9f9fb; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  button { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid #c3c3c8; background: #fff; cursor: pointer; white-space: nowrap; }
+  button.rec { background: #ff4b4b; border-color: #ff4b4b; color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  .label { font-weight: 600; margin-bottom: 6px; }
+  .status { color: #666; }
+  .text { margin-top: 8px; min-height: 1.4em; white-space: pre-wrap; }
+  .interim { color: #999; }
+  .err { color: #c0392b; }
+</style>
+</head>
+<body>
+<div class="box">
+  <div class="label" id="label"></div>
+  <div class="row">
+    <button id="start">● 話す</button>
+    <button id="stop" disabled>■ 止める</button>
+    <span class="status" id="status"></span>
+  </div>
+  <div class="text"><span id="final"></span><span class="interim" id="interim"></span></div>
+</div>
+<script>
+// ---------------------------------------------------------------- Streamlit との通信
+// （streamlit-component-lib と同じ手順を，ライブラリを使わずに書いたもの）
+function send(type, data) {
+  window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type: type }, data), "*");
+}
+function setValue(value) { send("streamlit:setComponentValue", { value: value, dataType: "json" }); }
+function setHeight() { send("streamlit:setFrameHeight", { height: document.body.scrollHeight + 4 }); }
+
+let args = { label: "", continuous: false, lang: "ja-JP" };
+window.addEventListener("message", (event) => {
+  if (!event.data || event.data.type !== "streamlit:render") return;
+  args = Object.assign(args, event.data.args || {});
+  document.getElementById("label").textContent = args.label || "";
+  document.getElementById("label").style.display = args.label ? "" : "none";
+  setHeight();
+});
+
+// ---------------------------------------------------------------- 音声認識（Web Speech API）
+const startBtn = document.getElementById("start");
+const stopBtn = document.getElementById("stop");
+const statusEl = document.getElementById("status");
+const finalEl = document.getElementById("final");
+const interimEl = document.getElementById("interim");
+
+const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null;
+let segments = [];     // 確定した文（話の区切りごと）
+let errorShown = false;
+
+function showStatus(msg, isError) {
+  statusEl.textContent = msg;
+  statusEl.className = "status" + (isError ? " err" : "");
+  setHeight();
+}
+
+if (!Recognition) {
+  startBtn.disabled = true;
+  showStatus("このブラウザは音声認識に対応していません．Chrome または Edge を使ってください．", true);
+}
+
+startBtn.onclick = () => {
+  segments = [];
+  errorShown = false;
+  finalEl.textContent = "";
+  interimEl.textContent = "";
+  rec = new Recognition();
+  rec.lang = args.lang || "ja-JP";
+  rec.continuous = !!args.continuous;   // 予定の入力：止めるまで聞き続ける／修正：1文で止まる
+  rec.interimResults = true;
+
+  rec.onstart = () => {
+    startBtn.disabled = true; startBtn.classList.add("rec");
+    stopBtn.disabled = false;
+    showStatus("聞き取り中…" + (args.continuous ? "（話し終えたら「止める」）" : ""));
+  };
+  rec.onresult = (e) => {
+    let interim = "";
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const t = e.results[i][0].transcript;
+      if (e.results[i].isFinal) { if (t.trim()) segments.push(t.trim()); }
+      else { interim += t; }
+    }
+    finalEl.textContent = segments.join("。") + (segments.length && interim ? "。" : "");
+    interimEl.textContent = interim;
+    setHeight();
+  };
+  rec.onerror = (e) => {
+    const messages = {
+      "not-allowed": "マイクの使用が許可されていません．アドレスバー左のアイコンから許可してください．",
+      "service-not-allowed": "マイクの使用が許可されていません．",
+      "no-speech": "声が聞き取れませんでした．もう一度お試しください．",
+      "audio-capture": "マイクが見つかりません．",
+      "network": "音声認識にはインターネット接続が必要です．",
+    };
+    errorShown = true;
+    showStatus(messages[e.error] || ("音声認識のエラー：" + e.error), true);
+  };
+  rec.onend = () => {
+    startBtn.disabled = false; startBtn.classList.remove("rec");
+    stopBtn.disabled = true;
+    interimEl.textContent = "";
+    if (segments.length) {
+      showStatus("聞き取りました．");
+      // id は「新しい結果かどうか」を Python 側で見分けるため
+      setValue({ id: Date.now(), text: segments.join("。"), segments: segments });
+    } else if (!errorShown) {
+      showStatus("声が聞き取れませんでした．もう一度お試しください．", true);
+    }
+  };
+  try { rec.start(); } catch (err) { showStatus("音声認識を開始できませんでした：" + err, true); }
+};
+
+stopBtn.onclick = () => { if (rec) rec.stop(); };
+
+// テスト用：ブラウザの自動テストから認識結果を入れるための関数
+window.__testSetResult = (texts) => {
+  segments = texts.slice();
+  finalEl.textContent = segments.join("。");
+  setValue({ id: Date.now(), text: segments.join("。"), segments: segments });
+};
+
+send("streamlit:componentReady", { apiVersion: 1 });
+setHeight();
+</script>
+</body>
+</html>

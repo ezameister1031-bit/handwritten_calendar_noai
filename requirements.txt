@@ -1,0 +1,10 @@
+streamlit>=1.50
+opencv-python-headless>=4.8
+numpy
+pandas
+pillow
+icalendar>=5
+tzdata
+pytesseract>=0.3.10
+streamlit-calendar>=1.2
+pytest
